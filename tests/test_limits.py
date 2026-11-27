@@ -156,6 +156,42 @@ class FilingKindTest(unittest.TestCase):
             dart.report_xml, dart.parse_limits = saved
 
 
+class WithdrawalTest(unittest.TestCase):
+    """에이엔에이치스트럭쳐 (2026-11-26): 투자설명서 on 11-25, 철회신고서 on 11-26,
+    and 38 still listed its 청약 as PENDING on the day it was meant to open."""
+
+    @staticmethod
+    def f(no, name):
+        return {"rcept_no": no, "rcept_dt": no[:8], "report_nm": name}
+
+    def test_withdrawal_after_the_prospectus(self):
+        filings = [self.f("20261126000470", "철회신고서"),
+                   self.f("20261125000251", "투자설명서"),
+                   self.f("20261020000375", "[첨부추가]증권신고서(지분증권)"),
+                   self.f("20261103000106", "[기재정정]증권신고서(지분증권)")]
+        self.assertEqual(dart.withdrawn_in(filings), "2026-11-26")
+
+    def test_refiled_after_withdrawing_is_live(self):
+        filings = [self.f("20261001000001", "증권신고서(지분증권)"),
+                   self.f("20261010000001", "철회신고서"),
+                   self.f("20261101000001", "증권신고서(지분증권)")]
+        self.assertIsNone(dart.withdrawn_in(filings))
+
+    def test_an_attachment_is_not_a_refiling(self):
+        filings = [self.f("20261010000001", "철회신고서"),
+                   self.f("20261012000001", "[첨부추가]증권신고서(지분증권)")]
+        self.assertEqual(dart.withdrawn_in(filings), "2026-10-10")
+
+    def test_no_withdrawal(self):
+        self.assertIsNone(dart.withdrawn_in([self.f("20261125000251", "투자설명서")]))
+
+    def test_withdrawn_deal_is_excluded_not_pending(self):
+        from ipo_radar import score
+        v = score.evaluate({"name": "가나", "institutional_ratio": None, "withdrawn": "2026-11-26"})
+        self.assertEqual(v["verdict"], "EXCLUDED")
+        self.assertIn("2026-11-26", v["reasons"][0])
+
+
 class TermsChangeTest(unittest.TestCase):
     def rec(self, shares, price, broker="대신증권"):
         return {"no": "1", "name": "가나", "final_price": price, "subscription_start": "2026-11-20",

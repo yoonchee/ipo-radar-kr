@@ -362,6 +362,7 @@ def main():
     demand = {d["no"]: d for d in parse.parse_demand_results(fetch.fetch_demand_results_page(), demand_warn)
               if d["no"]}
 
+    dart_key = dart.api_key()
     results = []
     for row in candidates:
         try:
@@ -387,6 +388,15 @@ def main():
         if rec.get("final_price") and rec.get("institutional_ratio") is None:
             rec.setdefault("parse_warnings", []).append(
                 "확정공모가는 공시됐는데 기관경쟁률이 없음 — 파싱 확인 (PENDING 이 아닐 수 있음)")
+        # A withdrawn offering stays on 38's schedule with an empty 수요예측
+        # result. Checked on DART for every deal, not just GO/WATCH: that empty
+        # result is exactly what keeps it at PENDING. One list request a deal,
+        # which live_limits then reuses.
+        day, why = dart.withdrawal(rec, dart_key)
+        if day:
+            rec["withdrawn"] = day
+        elif why and dart_key:
+            sys.stderr.write("warn: 철회 여부 확인 실패 %s (%s): %s\n" % (rec["name"], row["no"], why))
         results.append({"rec": rec, "verdict": score.evaluate(rec, cfg)})
 
     attach_forecasts(results, cfg)

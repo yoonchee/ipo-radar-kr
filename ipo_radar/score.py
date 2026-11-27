@@ -73,6 +73,10 @@ def evaluate(rec: Dict, config: Optional[Dict] = None) -> Dict:
         return _verdict("EXCLUDED", 0, ["스팩 (SPAC) — excluded from universe"], rec, cfg)
     if (rec.get("market") or "") == "코넥스" and not cfg["include_konex"]:
         return _verdict("EXCLUDED", 0, ["코넥스 — excluded from universe"], rec, cfg)
+    if rec.get("withdrawn"):
+        # Set by run.py from DART. 38 keeps a withdrawn deal on its schedule
+        # with no 수요예측 result, which would otherwise read as PENDING.
+        return _verdict("EXCLUDED", 0, ["공모 철회 (DART 철회신고서 %s)" % rec["withdrawn"]], rec, cfg)
 
     ratio = rec.get("institutional_ratio")
     if ratio is None:

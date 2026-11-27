@@ -41,6 +41,7 @@ _last = [0.0]
 _refreshed = [False]   # the code list is re-downloaded at most once per process
 LAST_ERROR = None      # type: Optional[str]
 _codes_memo = {}       # type: Dict
+_listing_memo = {}     # type: Dict   # one fetch per list per run, fresh or not
 
 
 def api_key() -> Optional[str]:
@@ -111,6 +112,11 @@ PROSPECTUS = "투자설명서"
 # weeks earlier. DART's list does not index the 예비투자설명서 at all, so this
 # is what the live screen reads until the 투자설명서 is filed.
 REGISTRATION = "증권신고서(지분증권)"
+# Filed when the company calls the offering off, often after the 수요예측 (the
+# terms or the demand fell short). 38 keeps the deal on its schedule with an
+# empty 수요예측 result, so without this it sits at PENDING through a 청약
+# that never opens (에이엔에이치스트럭쳐, 2026-11-26).
+WITHDRAWAL = "철회신고서"
 
 
 def _is_kind(report_nm: str, kind: str) -> bool:
@@ -140,6 +146,17 @@ def report_xml(ticker: str, bgn: str, end: str, key: str, name: Optional[str] = 
     """
     global LAST_ERROR
     LAST_ERROR = None
+    for corp in _corps(ticker, name, key):
+        xml = _report_for_corp(corp, bgn, end, key, kind)
+        if xml:
+            return xml
+    return None
+
+
+def _corps(ticker: str, name: Optional[str], key: str) -> List[str]:
+    """DART 고유번호 candidates for a company: by 종목코드, else every company
+    of that name. Sets LAST_ERROR and returns [] when neither is listed."""
+    global LAST_ERROR
     codes = _corp_codes(key)
     corps = [codes[ticker]] if ticker in codes else []
     code_path = os.path.join(CACHE, "corpCode.xml")
@@ -158,12 +175,7 @@ def report_xml(ticker: str, bgn: str, end: str, key: str, name: Optional[str] = 
         corps = [c for c in codes.get("name:" + norm_name(name), "").split(",") if c]
     if not corps:
         LAST_ERROR = "종목코드 %s / 이름 %s 가 DART 고유번호 목록에 없음" % (ticker, name)
-        return None
-    for corp in corps:
-        xml = _report_for_corp(corp, bgn, end, key, kind)
-        if xml:
-            return xml
-    return None
+    return corps
 
 
 def _saved_before_today(path: str) -> bool:
@@ -186,11 +198,15 @@ def _listing_fresh(path: str, end: str) -> bool:
     return saved > end
 
 
-def _report_for_corp(corp: str, bgn: str, end: str, key: str, kind: str = REPORT) -> Optional[str]:
+def _listing(corp: str, bgn: str, end: str, key: str, kind: str = REPORT) -> Optional[Dict]:
+    """The company's filing list for the window, cached once the window has
+    closed. The 증권발행실적보고서 keeps its own cache key; every live kind
+    shares one, so the withdrawal check costs no request beyond live_limits."""
     global LAST_ERROR
-
     list_path = os.path.join(CACHE, "list-%s-%s.json" % (corp, bgn) if kind == REPORT
                              else "list-%s-%s-%s.json" % (corp, bgn, end))
+    if list_path in _listing_memo:
+        return _listing_memo[list_path]
     if _listing_fresh(list_path, end):
         with open(list_path, encoding="utf-8") as fh:
             listing = json.load(fh)
@@ -202,6 +218,15 @@ def _report_for_corp(corp: str, bgn: str, end: str, key: str, kind: str = REPORT
             return None
         with open(list_path, "w", encoding="utf-8") as fh:
             json.dump(listing, fh, ensure_ascii=False)
+    _listing_memo[list_path] = listing
+    return listing
+
+
+def _report_for_corp(corp: str, bgn: str, end: str, key: str, kind: str = REPORT) -> Optional[str]:
+    global LAST_ERROR
+    listing = _listing(corp, bgn, end, key, kind)
+    if listing is None:
+        return None
     filings = [f for f in listing.get("list", []) if _is_kind(f.get("report_nm", ""), kind)]
     if not filings:
         LAST_ERROR = "%s~%s 에 %s 없음" % (bgn, end, kind)
@@ -849,6 +874,58 @@ def prospectus_limit(limits: Dict[str, Dict], alloc: Optional[float],
     return {"broker": b, "limit": ends[b][0], "derived": based[b]["derived"], "end": ends[b][1]}
 
 
+def _live_window(rec: Dict) -> Optional[Tuple[str, str]]:
+    """60 days before the 청약 to its last day: where its live filings sit."""
+    start = rec.get("subscription_start")
+    if not start:
+        return None
+    s0 = [int(x) for x in start.split("-")]
+    bgn = (datetime.date(*s0) - datetime.timedelta(days=60)).isoformat()
+    return bgn, rec.get("subscription_end") or start
+
+
+def withdrawn_in(filings: List[Dict]) -> Optional[str]:
+    """The date of the 철회신고서 that called the offering off, or None.
+
+    Only a withdrawal newer than every 증권신고서 and 투자설명서 counts: a
+    company that withdraws and files again is back on.
+    """
+    def newest(kinds):
+        nos = [f["rcept_no"] for f in filings
+               if any(_is_kind(f.get("report_nm", ""), k) for k in kinds)]
+        return max(nos) if nos else None
+    w = newest((WITHDRAWAL,))
+    live = newest((PROSPECTUS, REGISTRATION))
+    if w and (live is None or w > live):
+        d = next(f.get("rcept_dt") or w[:8] for f in filings if f["rcept_no"] == w)
+        return "%s-%s-%s" % (d[:4], d[4:6], d[6:8])
+    return None
+
+
+def withdrawal(rec: Dict, key: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """(date of the 철회신고서, None) if the deal was called off, (None, None)
+    if not, (None, why) if DART could not be asked. Never raises."""
+    global LAST_ERROR
+    if not key:
+        return None, "DART 키 없음"
+    window = _live_window(rec)
+    if not window:
+        return None, "청약일 미정"
+    LAST_ERROR = None
+    try:
+        corps = _corps(rec.get("ticker") or "", rec.get("name"), key)
+        for corp in corps:
+            listing = _listing(corp, window[0], window[1], key, PROSPECTUS)
+            if listing is None:
+                return None, LAST_ERROR
+            day = withdrawn_in(listing.get("list", []))
+            if day:
+                return day, None
+    except Exception as exc:   # network, JSON: never the URL, which carries the key
+        return None, "DART 오류 (%s)" % type(exc).__name__
+    return None, None if corps else LAST_ERROR
+
+
 def live_limits(rec: Dict, key: Optional[str]) -> Tuple[Optional[Dict[str, Dict]], Optional[str]]:
     """Per-brokerage limits for a live deal from its filings, or (None, why not).
 
@@ -862,15 +939,14 @@ def live_limits(rec: Dict, key: Optional[str]) -> Tuple[Optional[Dict[str, Dict]
     """
     if not key:
         return None, "DART 키 없음"
-    start = rec.get("subscription_start")
-    if not start:
+    window = _live_window(rec)
+    if not window:
         return None, "청약일 미정"
-    s0 = [int(x) for x in start.split("-")]
-    bgn = (datetime.date(*s0) - datetime.timedelta(days=60)).isoformat()
+    bgn, end = window
     why = None
     for kind in (PROSPECTUS, REGISTRATION):
         try:
-            xml = report_xml(rec.get("ticker") or "", bgn, rec.get("subscription_end") or start, key,
+            xml = report_xml(rec.get("ticker") or "", bgn, end, key,
                              name=rec.get("name"), kind=kind)
         except Exception as exc:   # network, zip, JSON: never the URL, which carries the key
             return None, "DART 오류 (%s)" % type(exc).__name__

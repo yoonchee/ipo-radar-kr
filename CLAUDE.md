@@ -264,6 +264,14 @@ fails. A source change at the same figure (38 → 투자설명서) is not a chan
 is a value that went missing for a run. The calendar event keeps the first alert's
 figures; the email says so.
 
+**A withdrawn offering is EXCLUDED, not PENDING** (`dart.withdrawal`, checked in
+`run.py` for every deal). 38 keeps a called-off deal on its schedule with an empty
+수요예측 result: 에이엔에이치스트럭쳐 filed its 철회신고서 on 2026-11-26, a day after
+its 투자설명서, and still sat at PENDING on its 청약일. A deal is withdrawn when its
+newest 철회신고서 is newer than every 증권신고서/투자설명서, so a re-filing revives it.
+It reads the filing list `live_limits` reads (same window, memoised per run), so it
+costs one DART request a deal.
+
 Disagreeing with 38 is not a parse warning: it happens on a fifth of deals.
 `backtest.py` and `net_returns.py` deliberately stay on the 100% tier (`ipo_radar/CLAUDE.md`), since
 the screen is judged on the market, not on one account. So the report's EV is *your*
