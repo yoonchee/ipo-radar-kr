@@ -243,6 +243,52 @@ def alert_terms(rec):
     return {"broker": ml.get("broker"), "shares": ml.get("shares"), "price": rec.get("final_price")}
 
 
+def alert_deal(rec):
+    """What seen.json keeps of a GO deal to recheck it once 38 drops it.
+
+    38 takes a withdrawn deal off its schedule within a day or so, and from
+    then on the screen never sees it: the withdrawal check needs the name,
+    ticker and dates to ask DART on its own.
+    """
+    return {k: rec.get(k) for k in ("name", "ticker", "subscription_start",
+                                     "subscription_end", "listing_date")}
+
+
+def withdrawn_gos(results, seen, run_date, key):
+    """[(no, deal, 철회 date)] for every alerted GO since withdrawn.
+
+    A deal still on 38 carries ``withdrawn`` from this run's check. One that
+    38 has dropped is asked on DART from what seen.json kept, until its
+    상장일 (or last 청약일, if none was known) has passed. One already
+    followed up by email comes back from its stored date, with no request,
+    so the calendar can still be retried; each caller skips what it has done.
+    """
+    on_screen = {r["rec"]["no"]: r["rec"] for r in results}
+    out = []
+    for no, entry in seen.items():
+        if entry.get("verdict") != "GO":
+            continue
+        if entry.get("withdrawn"):
+            out.append((no, dict(entry.get("deal") or {"name": entry.get("name")}, no=no,
+                                 notified=entry.get("notified")), entry["withdrawn"]))
+            continue
+        if no in on_screen:
+            rec = on_screen[no]
+            if rec.get("withdrawn"):
+                out.append((no, dict(alert_deal(rec), no=no, notified=entry.get("notified")),
+                            rec["withdrawn"]))
+            continue
+        deal = entry.get("deal")
+        if not deal or (deal.get("listing_date") or deal.get("subscription_end") or "") < run_date:
+            continue
+        day, why = dart.withdrawal(deal, key)
+        if day:
+            out.append((no, dict(deal, no=no, notified=entry.get("notified")), day))
+        elif why and key:
+            sys.stderr.write("warn: 철회 여부 확인 실패 %s (%s): %s\n" % (deal.get("name"), no, why))
+    return out
+
+
 def terms_changes(old, rec):
     """([(label, before, after)], current terms) -- what moved since the alert.
 
@@ -449,7 +495,7 @@ def main():
             if notify.notify_go(r["rec"], r["verdict"], report_path,
                                 cfg=cfg, fc=r.get("forecast")):
                 seen[no] = {"verdict": "GO", "name": r["rec"]["name"], "notified": run_date,
-                            "terms": alert_terms(r["rec"])}
+                            "terms": alert_terms(r["rec"]), "deal": alert_deal(r["rec"])}
             else:
                 failed.append(r)
         # A 정정 after the alert: the 청약한도 or 확정공모가 you were told no
@@ -468,6 +514,15 @@ def main():
             elif changes and notify.notify_terms_change(r["rec"], changes, report_path, cfg=cfg):
                 entry["terms"] = now
                 entry["changed"] = run_date
+        # A GO since withdrawn: one follow-up, retried until it lands.
+        withdrawn = withdrawn_gos(results, seen, run_date, dart_key)
+        for no, deal, day in withdrawn:
+            if seen[no].get("withdrawn"):
+                continue
+            if notify.notify_withdrawn(deal, day, report_path, cfg=cfg):
+                seen[no]["withdrawn"] = day
+    else:
+        withdrawn = []
     save_seen(seen)
 
     # One banner per new warning. A wrong parse is as costly as a missed GO --
@@ -500,14 +555,25 @@ def main():
             made = calendar_sync.sync_deal(r["rec"], r["verdict"], r.get("forecast"),
                                            cfg, entry)
             for slot in made:
-                cal_made.append((r["rec"]["name"], slot))
+                cal_made.append((r["rec"]["name"], slot, "created"))
+            if calendar_sync.LAST_ERROR:
+                sys.stderr.write("calendar: %s\n" % calendar_sync.LAST_ERROR)
+        # Withdrawn GOs: retitle their events [철회] rather than delete them.
+        # Keyed on calendar.json, not on the email having landed: either one
+        # failing must not hold the other back.
+        for no, deal, day in withdrawn:
+            entry = cal_state.get(no)
+            if not entry or entry.get("withdrawn"):
+                continue
+            for slot in calendar_sync.mark_withdrawn(no, entry, day, cfg):
+                cal_made.append((deal.get("name"), slot, "marked 철회"))
             if calendar_sync.LAST_ERROR:
                 sys.stderr.write("calendar: %s\n" % calendar_sync.LAST_ERROR)
         save_calendar_state(cal_state)
 
     print("%s — scored %d, GO %d (new %d), WATCH %d" % (run_date, len(results), len(gos), len(fresh), len(watches)))
-    for name, slot in cal_made:
-        print("  calendar: %s %s event created" % (name, slot))
+    for name, slot, action in cal_made:
+        print("  calendar: %s %s event %s" % (name, slot, action))
     for r in failed:
         # stderr lands in radar.err.log, so a silent drop leaves a trace.
         sys.stderr.write(

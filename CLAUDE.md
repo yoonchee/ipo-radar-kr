@@ -272,6 +272,17 @@ newest 철회신고서 is newer than every 증권신고서/투자설명서, so a
 It reads the filing list `live_limits` reads (same window, memoised per run), so it
 costs one DART request a deal.
 
+**A GO that is later withdrawn gets a follow-up** (`run.withdrawn_gos`,
+`notify.notify_withdrawn`, `calendar_sync.mark_withdrawn`). 38 dropped
+에이엔에이치스트럭쳐 from its schedule the day after the 철회, so the screen alone
+would never see it again: `seen.json` keeps each alerted deal's name, ticker and
+dates (`deal`), and a GO missing from the screen is asked on DART directly until
+its 상장일 or last 청약일 passes. One email, or a banner if email fails. Its
+calendar events are fetched and written back titled `[철회]` with a note atop the
+description, not deleted. Their alarms stay: with every VALARM removed, Google
+would fall back to the default reminder anyway. Email and calendar are retried
+independently, `withdrawn` in `seen.json` and in `calendar.json` respectively.
+
 Disagreeing with 38 is not a parse warning: it happens on a fifth of deals.
 `backtest.py` and `net_returns.py` deliberately stay on the 100% tier (`ipo_radar/CLAUDE.md`), since
 the screen is judged on the market, not on one account. So the report's EV is *your*

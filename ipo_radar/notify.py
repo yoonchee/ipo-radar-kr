@@ -368,3 +368,37 @@ def notify_terms_change(rec, changes, report_path=None, cfg=None):
                         group="ipo-radar-change-%s" % rec.get("no"))
     return emailed or banner
 
+
+
+def notify_withdrawn(deal, day, report_path=None, cfg=None):
+    """Follow-up to a GO alert: the offering was called off.
+
+    ``deal`` is what run.py has -- the live record if 38 still lists the deal,
+    else what seen.json kept at alert time (name, dates), since 38 drops a
+    withdrawn deal within a day or so. Email first, a banner if that fails.
+    True if either reached you; run.py retries until then.
+    """
+    conf = dict(EMAIL_DEFAULTS)
+    if cfg:
+        conf.update(cfg)
+    name = deal.get("name") or "?"
+    L = ["%s — GO 알림을 보냈던 공모가 철회되었습니다." % name, "",
+         "철회신고서   %s (DART)" % day,
+         "청약 예정    %s ~ %s (진행되지 않음)" % (deal.get("subscription_start") or "?",
+                                              deal.get("subscription_end") or "?")]
+    if deal.get("notified"):
+        L.append("GO 알림      %s" % deal["notified"])
+    L += ["", "이미 청약했다면 증거금은 환불됩니다. 환불 일정은 증권사에서 확인하세요."]
+    if conf.get("calendar_sync"):
+        L.append("캘린더 일정은 지우지 않고 [철회]로 표시합니다.")
+    if deal.get("no"):
+        L += ["", "https://www.38.co.kr/html/fund/?o=v&no=%s" % deal["no"]]
+    emailed = False
+    if conf.get("notify_email"):
+        emailed = send_email("[공모주 철회] %s — 청약 없음" % name, "\n".join(L), conf)
+    banner = False
+    if not emailed:
+        banner = notify("공모주 철회 — %s" % name, "DART 철회신고서 %s" % day,
+                        "GO 알림 이후 공모 철회", sound="Basso", open_target=report_path,
+                        group="ipo-radar-withdrawn-%s" % deal.get("no"))
+    return emailed or banner

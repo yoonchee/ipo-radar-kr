@@ -33,6 +33,7 @@ calendar. It never touches a brokerage, and must not grow to.
 
 import base64
 import datetime
+import re
 import subprocess
 import urllib.error
 import urllib.parse
@@ -201,6 +202,18 @@ def _request(method, url, auth, data=None, ctype=None, timeout=25):
             hint = (" -- app password rejected for CalDAV; confirm 2FA is on and "
                     "that the password has not been revoked")
         return e.code, "HTTP %s %s%s" % (e.code, e.reason, hint)
+    except (urllib.error.URLError, OSError) as e:
+        return None, "%s: %s" % (type(e).__name__, e)
+
+
+def _get_ics(url, auth, timeout=25):
+    """(status, body) for one event; body is None unless 200."""
+    req = urllib.request.Request(url, method="GET", headers={"Authorization": auth})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, None
     except (urllib.error.URLError, OSError) as e:
         return None, "%s: %s" % (type(e).__name__, e)
 
@@ -393,6 +406,83 @@ def sync_deal(rec, verdict, fc, cfg, state):
             state[slot] = uid
             created.append(slot)
     return created
+
+
+WITHDRAWN_TAG = "[철회] "
+
+
+def withdrawn_ics(ics, day):
+    """The event as stored, retitled [철회] with a note atop its description.
+
+    Everything else is kept as Google returned it -- the deal's figures stay
+    readable even after 38 drops the deal -- and so are the alarms: the alert
+    still fires, but now says the 청약 is off. Removing every VALARM is not a
+    way to silence it, since Google then falls back to the default reminder.
+    Idempotent: an event already marked comes back unchanged.
+    """
+    text = ics.replace("\r\n", "\n")
+    text = re.sub(r"\n[ \t]", "", text)            # unfold (RFC 5545 3.1)
+    note = _esc("⚫ 공모 철회 — DART 철회신고서 %s. 이 일정의 청약·매도는 없습니다." % day)
+    stamp = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    out, stack = [], []
+    for line in text.split("\n"):
+        if not line:
+            continue
+        if line.startswith("BEGIN:"):
+            stack.append(line[6:])
+        elif line.startswith("END:") and stack:
+            stack.pop()
+        # Only the event's own properties: a VALARM has a DESCRIPTION too.
+        elif stack and stack[-1] == "VEVENT":
+            head, _, value = line.partition(":")
+            prop = head.split(";")[0]
+            if prop == "SUMMARY" and not value.startswith(WITHDRAWN_TAG):
+                line = head + ":" + WITHDRAWN_TAG + value
+            elif prop == "DESCRIPTION" and not value.startswith(note):
+                line = head + ":" + note + "\\n\\n" + value
+            elif prop == "DTSTAMP":
+                line = "DTSTAMP:" + stamp
+        out.append(line)
+    return "\r\n".join(_fold(l) for l in out) + "\r\n"
+
+
+def mark_withdrawn(no, state, day, cfg):
+    """Retitle a withdrawn deal's events [철회]. Returns the slots marked.
+
+    `state` is the deal's state/calendar.json record, mutated in place:
+    ``withdrawn`` is set to the 철회 date once every event it lists is
+    marked, so a later run does not rewrite them. An event the user has
+    already deleted (404) counts as done.
+    """
+    global LAST_ERROR
+    LAST_ERROR = None
+    slots = [s for s in ("cheongyak", "maedo") if state.get(s)]
+    if not slots:
+        state["withdrawn"] = day
+        return []
+    user, auth = _auth(cfg)
+    if not auth:
+        return []
+    marked, ok = [], True
+    for slot in slots:
+        url = _collection(cfg, user) + urllib.parse.quote(state[slot]) + ".ics"
+        status, body = _get_ics(url, auth)
+        if status == 404:
+            continue
+        if status != 200:
+            LAST_ERROR = "%s %s: GET %s" % (no, slot, body or status)
+            ok = False
+            continue
+        new = withdrawn_ics(body, day)
+        status, err = _request("PUT", url, auth, new.encode("utf-8"), 'text/calendar; charset="utf-8"')
+        if status in (200, 201, 204):
+            marked.append(slot)
+        else:
+            LAST_ERROR = "%s %s: PUT %s" % (no, slot, err or status)
+            ok = False
+    if ok:
+        state["withdrawn"] = day
+    return marked
 
 
 def self_test(cfg):
