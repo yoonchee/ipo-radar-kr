@@ -192,5 +192,53 @@ class ParseWarningTest(unittest.TestCase):
         self.assertIn("187.10배", warnings[0])
 
 
+def lockup(cells, pct):
+    head = ["수요예측결과 기관경쟁률", "900.00:1", "의무보유확약", pct, "구분", "신청수량(단위:주)"]
+    return parse.parse_detail(page(head + cells), "1")
+
+
+class LockupBreakdownTest(unittest.TestCase):
+    """38's 확약 breakdown: 'total' must be all 확약, what long_tenor_share divides by."""
+
+    def test_total_is_the_sum_of_tenors(self):
+        rec = lockup(["6개월 확약", "10,000", "3개월 확약", "20,000", "1개월 확약", "30,000",
+                      "15일 확약", "40,000", "합계", "100,000"], "10.00%")
+        self.assertEqual(rec["lockup_breakdown"]["total"], 100000)
+        self.assertEqual(rec["parse_warnings"], [])
+
+    def test_whole_book_total_becomes_the_lockup_total(self):
+        # 뷰티스킨 (2023): 38's 합계 is the whole book, 미확약 included. Taken
+        # as read, 3개월+ was 6.6% of 확약 instead of 60.1%.
+        rec = lockup(["3개월 확약", "28,954,000", "1개월 확약", "19,207,000", "미확약", "392,211,668",
+                      "합계", "440,372,668"], "10.93%")
+        self.assertEqual(rec["lockup_breakdown"]["total"], 48161000)
+        self.assertEqual(rec["parse_warnings"], [])
+
+    def test_other_spellings(self):
+        # 싸이닉솔루션 '2주 확약', 세나테크놀로지 '15 일 확약' / '6 개월 확약' /
+        # '3월 확약', 에스투더블유 bare '6개월' ... '2주', 에이치비 bare '15일'.
+        for cells in (["6개월 확약", "1", "3개월 확약", "2", "1개월 확약", "3", "2주 확약", "4"],
+                      ["6 개월 확약", "1", "3월 확약", "2", "1개월 확약", "3", "15 일 확약", "4"],
+                      ["6개월", "1", "3개월", "2", "1개월", "3", "2주", "4"],
+                      ["15일", "4", "1개월 확약", "3", "3개월 확약", "2", "6개월 확약", "1"],
+                      ["6개월 확약", "1", "3개월 확약", "2", "1개월 확약", "3", "2주일 확약", "4"]):
+            rec = lockup(cells + ["합계", "10"], "1.00%")
+            self.assertEqual(rec["lockup_breakdown"], {"m6": 1, "m3": 2, "m1": 3, "d15": 4, "total": 10}, cells)
+            self.assertEqual(rec["parse_warnings"], [], cells)
+
+    def test_bare_label_needs_an_exact_match(self):
+        # A '15일' at the end of a longer cell is not the tenor.
+        rec = lockup(["상장일 2026.12.15일", "9", "6개월 확약", "1", "합계", "1"], "1.00%")
+        self.assertIsNone(rec["lockup_breakdown"]["d15"])
+
+    def test_unexplained_gap_warns(self):
+        # 케이엔알시스템: a 소계 row, and a 합계 that is double it. Neither the
+        # 확약 total nor the whole book, so it is said, not corrected.
+        rec = lockup(["1개월 확약", "80,092,000", "3개월 확약", "122,720,000", "소계", "202,812,000",
+                      "합계", "405,624,000"], "31.86%")
+        self.assertEqual(rec["lockup_breakdown"]["total"], 405624000)
+        self.assertTrue(any("확약 합계" in w for w in rec["parse_warnings"]))
+
+
 if __name__ == "__main__":
     unittest.main()

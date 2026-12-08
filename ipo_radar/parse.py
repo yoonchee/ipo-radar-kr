@@ -290,7 +290,21 @@ def parse_demand_results(page: str, warnings: Optional[List[str]] = None) -> Lis
 # Detail page
 # --------------------------------------------------------------------------
 
-_TENORS = [("6개월 확약", "m6"), ("3개월 확약", "m3"), ("1개월 확약", "m1"), ("15일 확약", "d15")]
+# 38's tenor labels, compared with spaces removed. All of these occur:
+# '15 일 확약', '6 개월 확약', '2주 확약', '2주일 확약', '3월 확약', and bare
+# '15일' (에이치비인베스트먼트) or '6개월' / '3개월' / '1개월' / '2주'
+# (에스투더블유). Read only by the four '…확약' spellings, tenors went
+# missing on 83 cached pages: the 15-day one on 싸이닉솔루션 (2주 26,875,000),
+# all of them on 스톰테크. Bare forms ('=') match exactly, so no other cell
+# ending in '15일' or '6개월' is taken for one.
+_TENORS = [(("6개월확약", "=6개월"), "m6"), (("3개월확약", "3월확약", "=3개월"), "m3"),
+           (("1개월확약", "=1개월"), "m1"),
+           (("15일확약", "2주확약", "2주일확약", "=15일", "=2주"), "d15")]
+
+
+def _tenor_label(cell: str, labels) -> bool:
+    c = cell.replace(" ", "")
+    return any(c == l[1:] if l.startswith("=") else c.endswith(l) for l in labels)
 
 
 def _num_range(s: Optional[str]) -> Dict[str, Optional[int]]:
@@ -424,6 +438,38 @@ def _read_underwriters(f: "_Fields", warnings: Optional[List[str]] = None) -> Li
     return out
 
 
+def _lockup_breakdown(f: "_Fields", lockup_pct: Optional[float],
+                      warnings: List[str]) -> Dict[str, Optional[int]]:
+    """Shares per 확약 tenor, ``total`` being all 확약 -- what
+    score.long_tenor_share divides by.
+
+    38's own '합계' is not always that. On 51 of 258 cached pages, every
+    one a 2023 listing, it is the whole 수요예측 book (뷰티스킨: 440,372,668
+    against 48,161,000 of 확약), which put 3개월+ at 6.6% of 확약 instead
+    of 60.1%. That reading is accepted only when it is provably the book --
+    the tenors over it reproduce the page's own 의무보유확약 -- and any other
+    mismatch is a warning, not a silent correction: 케이엔알시스템's 합계 is
+    double its 소계, and 피아이이 lists '3개월 확약' twice.
+    """
+    lockup = {}   # type: Dict[str, Optional[int]]
+    for labels, key in _TENORS:
+        raw = next((f.cells[i + 1] for i, c in enumerate(f.cells[:-1])
+                    if _tenor_label(c, labels)), None)
+        lockup[key] = _int(raw)
+        _unreadable(labels[0], raw, lockup[key], warnings)
+    total = _int(f.get("합계"))
+    _unreadable("확약 합계", f.get("합계"), total, warnings)
+    locked = sum(lockup[k] or 0 for _, k in _TENORS)
+    if total and locked and total > locked * 1.01:
+        if lockup_pct is not None and abs(100.0 * locked / total - lockup_pct) <= 0.5:
+            total = locked   # the whole book: the 확약 total is the tenors' sum
+        else:
+            warnings.append("확약 합계 %s 이 기간별 합 %s 과 다르고 수요예측 전체도 아님" % (
+                "{:,}".format(total), "{:,}".format(locked)))
+    lockup["total"] = total
+    return lockup
+
+
 def parse_detail(page: str, no: str) -> Dict:
     """Per-stock detail page (?o=v&no=N) -> the full record we score on."""
     f = _Fields(_cells(page))
@@ -431,11 +477,6 @@ def parse_detail(page: str, no: str) -> Dict:
     band = _band(f.get("희망공모가액"))
     subs = _date_range(f.get("공모청약일"))
     demand = _date_range(f.get("수요예측일"))
-
-    lockup = {}
-    for label, key in _TENORS:
-        lockup[key] = _int(f.get(label))
-    lockup["total"] = _int(f.get("합계"))
 
     warnings = []  # type: List[str]
     underwriters = _parse_underwriters(f, warnings)
@@ -445,6 +486,7 @@ def parse_detail(page: str, no: str) -> Dict:
     _unreadable("확정공모가", f.get("확정공모가"), final_price, warnings)
     _unreadable("기관경쟁률", f.get("기관경쟁률"), inst, warnings)
     _unreadable("의무보유확약", f.get("의무보유확약"), lockup_pct, warnings)
+    lockup = _lockup_breakdown(f, lockup_pct, warnings)
 
     return {
         "no": no,

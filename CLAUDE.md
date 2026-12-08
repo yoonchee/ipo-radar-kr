@@ -76,9 +76,14 @@ None raised an error. The guard:
 - **`net_returns.py` names every skip and its exact cause.** It used to print 6 of 12
   under one "incomplete data" label.
 
-Over all 273 detail pages on disk the warnings fire on exactly two, both genuine 38
-errors: 파로스아이바이오 shows its 주식수 as its 청약한도, and 산일전기 gives 삼성 미래's
-limit. Keep it that way: a warning that fires on legitimate data teaches you to ignore it.
+Over all 273 detail pages on disk the warnings fire on exactly four, all genuine 38
+errors:
+- 파로스아이바이오 shows its 주식수 as its 청약한도;
+- 산일전기 gives 삼성 미래's limit;
+- 케이엔알시스템's 확약 합계 is double its 소계;
+- 피아이이 lists `3개월 확약` twice.
+
+Keep it that way: a warning that fires on legitimate data teaches you to ignore it.
 
 ## Architecture
 
@@ -173,11 +178,30 @@ matters because 15일 확약 unlocks before listing-day selling pressure is rele
 확약 genuinely removes supply — the headline 확약 percentage alone is misleading.
 
 But the tenor share is a share *of* 확약, so the +1 needs 확약 >= `watch_lockup_pct` too.
-Ungated, 80% of a 0.87% 확약 earned it and promoted 39 historical deals to GO; together
-they lost 264만 net, and GO's win rate fell from 99% to 93%. Note that `backtest.py`
-scores with an empty `lockup_breakdown` (its list pages carry no tenor), so it never
-sees this bonus at all. Checking a tenor rule means scoring the detail-page cache
-`net_returns.py` builds (`tenor3` in dataset.json), which is how this one was found.
+Ungated, 80% of a 0.87% 확약 would earn it. Scored over the 261 cached deals
+(2026-12-08):
+- **Gated (the live rule):** it makes 8 deals GO, 7 of them net-positive, +207만
+  together. The loss is 파두 (−113만).
+- **Ungated:** it would add 25 more, 10 of them net-positive, −117만 together (토모큐브
+  −124만, 닷밀 −47만).
+
+Note that `backtest.py` scores with an empty `lockup_breakdown` (its list pages carry no
+tenor), so it never sees this bonus at all. Checking a tenor rule means scoring the
+detail-page cache `net_returns.py` builds (`tenor3` in dataset.json), which is how this
+one was found.
+
+**38's tenor breakdown needed fixing before any of that could be measured**
+(`parse._lockup_breakdown`, fixed 2026-12-08). Before, the figures above read 4 deals
+and +260만 gated:
+- **The 합계 was the wrong base.** On 51 cached pages, all 2023 listings, it's the whole
+  수요예측 book, not the 확약 total, and the 3개월+ share came out a tenth of its size
+  (뷰티스킨 6.6% for 60.1%). It's taken as the book only when the tenors over it
+  reproduce the page's own 의무보유확약. Any other gap is a parse warning, which fires
+  on two genuine 38 errors: 케이엔알시스템's doubled 합계, and 피아이이's two `3개월
+  확약` rows.
+- **Tenors were left unread.** 38 also writes `15 일 확약`, `6 개월 확약`, `2주(일) 확약`,
+  `3월 확약` and bare `6개월` … `2주`. Read by only the four standard spellings, a tenor
+  went missing on 35 pages: on 스톰테크 all four, so its 3개월+ share read as zero.
 
 Thresholds live in `config.json` and were set from `backtest.py`, not from intuition.
 
@@ -347,11 +371,11 @@ Two consequences, both already encoded:
 
 - **WATCH does not notify, because it is a coin flip.** In the backtest it is 49 deals at
   +1.53% excess return, the figure annualised on the capital committed and *net of*
-  the 3% opportunity cost. But four of them (세미파이브, 명인제약, 삼양컴텍, 산일전기)
-  are GO on the live screen, through the tenor bonus `backtest.py` can't see. Without
-  them WATCH is 45 deals at 49% net-win and −89만, with tails like 토모큐브 (−125만)
-  and 이에스티 (+110만). Its good part, 600:1+ with 확약 2–5%, is GO since the
-  threshold change above.
+  the 3% opportunity cost. But scored as the live screen scores them, with the tenor
+  bonus `backtest.py` can't see, 8 deals that would be WATCH without it are GO
+  (명인제약, 산일전기, 세미파이브, LS머트리얼즈 …). What's left of WATCH is 42 deals at 45% net-win and
+  −75만 (2026-12-08), with tails like 토모큐브 (−124만) and 이에스티 (+108만). Its
+  good part, 600:1+ with 확약 2–5%, is GO since the threshold change above.
   `run.py` raises a banner only for a newly-GO deal. Don't "fix" this by restoring a summary
   notification.
 - **배정 is read from DART, computed only where it can't be.** 38 publishes no
@@ -428,6 +452,9 @@ What the harness established, and what you should not undo:
 - **No third feature beat the shipped model on either metric.** 3개월+ tenor share,
   band position, and recency decay all scored worse on both MAE and rank correlation
   (2026-11-12: shipped 45.2만 / 0.397; tenor3 49.5만 / 0.312, band position 46.7만 / 0.295).
+  It still held after 38's tenor breakdown was fixed (2026-12-08, n=183: shipped 49.4만 /
+  0.405; tenor3 54.3만 / 0.324, band position 51.1만 / 0.306), so tenor3 lost on correct
+  data too, not just on the misread shares.
   Against their own h=1.0 base the picture has flipped between rebuilds — tenor3
   raised rho at one build and only matched it at the next — which is exactly the
   noise the "materially beats" bar exists to filter. Two features is not laziness; it is the

@@ -221,6 +221,7 @@ in full, and 218 agree with 38 on all three figures. Of the other nine:
 0.08% / 8,000).
 
 **`lockup_breakdown.total` is the 확약 total** (the sum of the tenors), which is what
-`score.long_tenor_share` divides by. 38's own `합계` is that on most pages, but on 64
-of 258 cached pages (nearly all 2023 listings) it's the whole 수요예측 book. There the
-38-derived tenor share is far too small, so the DART figure and 38's differ on those deals.
+`score.long_tenor_share` divides by. That holds for both sources: `parse._lockup_breakdown`
+corrects 38's `합계` where it's the whole book (root CLAUDE.md). With that fix, the
+3개월+ share from the filing and from 38 agree on 217 of 220 deals. Before it, they
+agreed on 164 of 216. Of the three left, 케이엔알시스템 is the doubled-합계 38 error.
