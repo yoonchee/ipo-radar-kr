@@ -428,12 +428,6 @@ def main():
         if not rec.get("subscription_start"):
             rec["subscription_start"] = row["subscription_start"]
             rec["subscription_end"] = row["subscription_end"]
-        # 확정공모가 and 기관경쟁률 publish together, from the same 수요예측. A
-        # price with no ratio after the backfill means a ratio we failed to
-        # read -- 엠비디 sat at PENDING on its 청약일 exactly so.
-        if rec.get("final_price") and rec.get("institutional_ratio") is None:
-            rec.setdefault("parse_warnings", []).append(
-                "확정공모가는 공시됐는데 기관경쟁률이 없음 — 파싱 확인 (PENDING 이 아닐 수 있음)")
         # A withdrawn offering stays on 38's schedule with an empty 수요예측
         # result. Checked on DART for every deal, not just GO/WATCH: that empty
         # result is exactly what keeps it at PENDING. One list request a deal,
@@ -443,6 +437,27 @@ def main():
             rec["withdrawn"] = day
         elif why and dart_key:
             sys.stderr.write("warn: 철회 여부 확인 실패 %s (%s): %s\n" % (rec["name"], row["no"], why))
+        # 38 posts the 수요예측 결과 when it gets to it -- 엔키화이트햇 and
+        # 인터엑스 not until their 청약 had opened -- while the issuer files it
+        # on DART the day pricing closes. A backfill only, once the 수요예측
+        # has ended: 38 stays primary, since the thresholds were tuned on it.
+        if (rec.get("institutional_ratio") is None and not rec.get("withdrawn")
+                and (rec.get("demand_end") or "9999") <= run_date):
+            got, why = dart.live_pricing(rec, dart_key)
+            if got:
+                if rec.get("final_price") is None:
+                    rec["final_price"] = got["final_price"]
+                for k in ("institutional_ratio", "lockup_pct", "lockup_breakdown"):
+                    rec[k] = got[k]
+                rec["demand_source"] = "DART %s" % got["filing"]
+            elif why and dart_key and why != dart.NOT_FILED:
+                sys.stderr.write("warn: DART 수요예측 결과 확인 실패 %s (%s): %s\n" % (rec["name"], row["no"], why))
+        # 확정공모가 and 기관경쟁률 publish together, from the same 수요예측. A
+        # price with no ratio after the backfill means a ratio we failed to
+        # read -- 엠비디 sat at PENDING on its 청약일 exactly so.
+        if rec.get("final_price") and rec.get("institutional_ratio") is None:
+            rec.setdefault("parse_warnings", []).append(
+                "확정공모가는 공시됐는데 기관경쟁률이 없음 — 파싱 확인 (PENDING 이 아닐 수 있음)")
         results.append({"rec": rec, "verdict": score.evaluate(rec, cfg)})
 
     attach_forecasts(results, cfg)

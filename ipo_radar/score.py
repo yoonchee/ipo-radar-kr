@@ -83,6 +83,9 @@ def evaluate(rec: Dict, config: Optional[Dict] = None) -> Dict:
         return _verdict("PENDING", 0, ["수요예측 결과 미발표 (no 기관경쟁률 yet)"], rec, cfg)
 
     score = 0
+    if rec.get("demand_source"):
+        # Set by run.py when 38 has not posted the result and the filing has.
+        reasons.append("수요예측 결과는 %s 기준 (38 미게시)" % rec["demand_source"])
 
     # --- 기관경쟁률 -------------------------------------------------------
     if ratio >= cfg["go_institutional_ratio"]:

@@ -4,6 +4,13 @@ from typing import Dict, List, Optional
 
 from .fetch import detail_url
 
+def _ratio(rec):
+    """'83.81:1', marked when 38 had not posted it and it came from DART."""
+    if not rec.get("institutional_ratio"):
+        return "-"
+    return "%.2f:1%s" % (rec["institutional_ratio"], " (DART)" if rec.get("demand_source") else "")
+
+
 _ORDER = {"GO": 0, "WATCH": 1, "PENDING": 2, "PASS": 3, "EXCLUDED": 4}
 _BADGE = {"GO": "🟢 GO", "WATCH": "🟡 WATCH", "PENDING": "⚪ PENDING", "PASS": "🔴 PASS", "EXCLUDED": "⚫ EXCLUDED"}
 
@@ -140,7 +147,7 @@ def render(results: List[Dict], run_date: str, parse_warnings: Optional[List] = 
                     (rec.get("subscription_end") or "?")[5:],
                     _won(rec.get("final_price")),
                     band,
-                    ("%.2f:1" % rec["institutional_ratio"]) if rec.get("institutional_ratio") else "-",
+                    _ratio(rec),
                     ("%.2f%%" % rec["lockup_pct"]) if rec.get("lockup_pct") is not None else "-",
                     rec.get("listing_date") or "-",
                     _brokers(rec),
@@ -242,7 +249,7 @@ def render(results: List[Dict], run_date: str, parse_warnings: Optional[List] = 
                     _BADGE.get(v["verdict"], v["verdict"]),
                     rec.get("name") or "?",
                     rec.get("subscription_start") or "?",
-                    ("%.2f:1" % rec["institutional_ratio"]) if rec.get("institutional_ratio") else "-",
+                    _ratio(rec),
                     _headline_reason(v["reasons"]),
                 )
             )

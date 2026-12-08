@@ -965,3 +965,213 @@ def live_limits(rec: Dict, key: Optional[str]) -> Tuple[Optional[Dict[str, Dict]
             v["filing"] = kind
         return limits, None
     return None, why
+
+
+# --------------------------------------------------------------------------
+# 수요예측 결과 from the post-pricing filing
+# --------------------------------------------------------------------------
+#
+# 38 posts a deal's 수요예측 결과 when it gets to it -- for 엔키화이트햇 and
+# 인터엑스 (2026-12) not until the 청약 had opened -- while the issuer files it
+# on DART the day pricing closes: a [발행조건확정]증권신고서 and a 정정
+# 투자설명서, both carrying the 확정공모가, the 수요예측 참여내역 with its
+# 경쟁률, and the 의무보유확약기간별 참여내역. The live screen reads it only
+# as a backfill: 38 stays primary, since the thresholds were tuned on its
+# figures. See ipo_radar/CLAUDE.md for how it was checked against 38.
+
+_PT_TENORS = (("m6", ("6개월",)), ("m3", ("3개월",)), ("m1", ("1개월",)), ("d15", ("15일", "2주")))
+_PT_TOTALS = ("합계", "계", "총계", "총합계")
+
+
+def _pt_num(s: Optional[str]) -> Optional[float]:
+    """'1,173.21', '1819.7 :1', '840 대 1' -> a number; '-' -> None."""
+    s = re.sub(r"\s*(?::|대)\s*1\s*$", "", s or "").replace(",", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _pt_label(row: List[str]) -> str:
+    """A row's label with spaces and footnote marks gone: '경쟁률주2)' -> '경쟁률'."""
+    return re.sub(r"\s+|\(?주\d+\)", "", row[0]) if row else ""
+
+
+def _pt_nz(s: str) -> str:
+    return re.sub(r"\s+", "", s)
+
+
+def _pt_is_total(s: str) -> bool:
+    s = _pt_nz(s)
+    return s.startswith("합계") or s in _PT_TOTALS
+
+
+def _pt_tenor(label: str) -> Optional[str]:
+    """'6개월 확약' / '6개월' -> 'm6', '2주' -> 'd15', '미확약', a total row, or None."""
+    if label == "미확약":
+        return "none"
+    if label in _PT_TOTALS:
+        return "total"
+    for key, prefixes in _PT_TENORS:
+        if any(label.startswith(p) for p in prefixes):
+            return key
+    return None
+
+
+def _pt_header(g: List[List[str]]) -> int:
+    """Rows above the first tenor row. Not 'ends with 확약': 싸이닉솔루션's
+    corner cell is '확약기간'."""
+    return next((i for i, r in enumerate(g) if _pt_tenor(_pt_label(r)) not in (None, "total")), 0)
+
+
+def _pt_overall_col(g: List[List[str]]) -> Optional[int]:
+    """The quantity column of the overall 합계 group, or None.
+
+    Overall means every header cell above it is 합계 (or the 구분 corner): a
+    합계 under '외국 기관투자자' is that half's subtotal (씨케이솔루션). The
+    column is not picked by its leaf label -- 노브랜드 headed its 건수/수량
+    pair '수량 | 비중' -- but as the one with the largest values, since
+    quantities run to millions and 건수 and 신청가격 do not.
+    """
+    nhead = _pt_header(g)
+    if not nhead:
+        return None
+    width = max(len(r) for r in g)
+    group = [c for c in range(width)
+             if all(_pt_is_total(r[c]) for r in g[:nhead - 1] if c < len(r) and _pt_nz(r[c]) != "구분")
+             and any(_pt_is_total(r[c]) for r in g[:nhead] if c < len(r))]
+    rows = [r for r in g[nhead:] if _pt_tenor(_pt_label(r)) not in (None, "total")]
+    best, top = None, 0.0
+    for c in group:
+        v = sum((_pt_num(r[c]) or 0.0) for r in rows if c < len(r))
+        if v > top:
+            best, top = c, v
+    return best
+
+
+def _pt_part_cols(g: List[List[str]]) -> List[int]:
+    """Every per-investor-type quantity column (leaf '수량', under no 합계)."""
+    nhead = _pt_header(g)
+    if not nhead:
+        return []
+    leaf = g[nhead - 1]
+    return [c for c in range(len(leaf)) if _pt_nz(leaf[c]).startswith("수량")
+            and not any(_pt_is_total(r[c]) for r in g[:nhead] if c < len(r))]
+
+
+def _pt_lockup(grids: List[List[List[str]]]) -> Dict[str, float]:
+    """Shares per tenor key ('none' = 미확약, 'total') over one run of tables.
+
+    The overall 합계 column where a table has one -- domestic and foreign are
+    often two tables, the 합계 in the second (그린광학, 비츠로넥스텍).
+    Without one anywhere, the per-type columns of every table, summed.
+    """
+    for g in grids:
+        c = _pt_overall_col(g)
+        if c is not None:
+            out = {}   # type: Dict[str, float]
+            for r in g[_pt_header(g):]:
+                k = _pt_tenor(_pt_label(r))
+                if k and c < len(r):
+                    out[k] = out.get(k, 0.0) + (_pt_num(r[c]) or 0.0)
+            return out
+    out = {}
+    for g in grids:
+        cols = _pt_part_cols(g)
+        for r in g[_pt_header(g):]:
+            k = _pt_tenor(_pt_label(r))
+            if k:
+                out[k] = out.get(k, 0.0) + sum((_pt_num(r[c]) or 0.0) for c in cols if c < len(r))
+    return out
+
+
+def parse_pricing(xml: str) -> Optional[Dict]:
+    """The 수요예측 결과 of a post-pricing filing, in parse_detail()'s keys.
+
+    ``final_price``, ``institutional_ratio``, ``lockup_pct`` and
+    ``lockup_breakdown`` (shares per tenor, ``total`` = all 확약, as 38
+    gives it). None unless all three figures read: a pre-pricing filing has
+    none of them, and a partial result would score a deal on two signals as
+    if the third were zero. Only the body counts, as everywhere here.
+    """
+    cover = xml.find("<COVER>")
+    body = xml[cover:] if cover >= 0 else xml
+    text = _text(body)
+    m = (re.search(r"주당\s*확정\s*공모\s*가액\s*([\d,]+)\s*원", text)
+         or re.search(r"확정공모가액을\s*([\d,]+)\s*원으로\s*(?:최종\s*)?(?:결정|확정)", text))
+    price = int(m.group(1).replace(",", "")) if m else None
+    ratio, q, run = None, None, []
+    for tm in re.finditer(r"<TABLE\b.*?</TABLE>", body, re.S):
+        g = [[c[1] for c in r] for r in _grid(tm.group(0))]
+        labels = [_pt_label(r) for r in g]
+        if ratio is None:
+            # '(가) 수요예측 참여 내역': the 경쟁률 row's last figure is the 합계.
+            hit = [i for i, l in enumerate(labels) if l.startswith("경쟁률")]
+            if hit:
+                vals = [v for v in (_pt_num(x) for x in g[hit[0]][1:]) if v is not None]
+                ratio = vals[-1] if vals else None
+        if q is not None:
+            continue
+        if "미확약" in labels and any(_pt_tenor(l) not in (None, "none", "total") for l in labels):
+            run.append(g)
+        elif run and len(g) > 1:   # a one-cell '(단위: 건, 주, 원)' caption does not end the run
+            q, run = _pt_lockup(run), []
+    if q is None and run:
+        q = _pt_lockup(run)
+    if not (price and ratio and q):
+        return None
+    tenors = {k: q.get(k, 0.0) for k, _ in _PT_TENORS}
+    # The total row when there is one: 필에너지 left '-' in two cells of its
+    # 합계 column, and 38's figure is (합계 - 미확약) / 합계 -- as is 큐리옥스's,
+    # whose 합계 column has its tenor rows out of order.
+    total = q.get("total") or (sum(tenors.values()) + q.get("none", 0.0))
+    if not total:
+        return None
+    locked = total - q.get("none", 0.0)
+    return {
+        "final_price": price,
+        "institutional_ratio": ratio,
+        "lockup_pct": round(100.0 * locked / total, 2),
+        "lockup_breakdown": dict({k: int(v) for k, v in tenors.items()}, total=int(sum(tenors.values()))),
+    }
+
+
+NOT_FILED = "수요예측 결과 공시 없음"
+
+
+def live_pricing(rec: Dict, key: Optional[str]) -> Tuple[Optional[Dict], Optional[str]]:
+    """The 수요예측 결과 from DART for a deal 38 has not posted, or (None, why).
+
+    The newest 투자설명서, then the newest 증권신고서: an issuer files the
+    [발행조건확정] 증권신고서 and the 정정 투자설명서 together, but some
+    투자설명서 carry the 확정공모가 without the result tables (동원파츠,
+    티앤이코리아). Never raises.
+    """
+    if not key:
+        return None, "DART 키 없음"
+    window = _live_window(rec)
+    if not window:
+        return None, "청약일 미정"
+    priced = None
+    for kind in (PROSPECTUS, REGISTRATION):
+        try:
+            xml = report_xml(rec.get("ticker") or "", window[0], window[1], key,
+                             name=rec.get("name"), kind=kind)
+        except Exception as exc:   # never the URL, which carries the key
+            return None, "DART 오류 (%s)" % type(exc).__name__
+        if not xml:
+            continue
+        try:
+            got = parse_pricing(xml)
+        except Exception as exc:   # a layout the parser has not met must not stop the run
+            return None, "%s 파싱 오류 (%s)" % (kind, type(exc).__name__)
+        if got:
+            got["filing"] = kind
+            return got, None
+        if re.search(r"확정공모가액을\s*[\d,]+\s*원으로", _text(xml)):
+            priced = priced or kind
+    if priced:
+        # Priced, yet no filing gave all three figures: a layout this parser
+        # has not met, not a result still to come. Said, not left at PENDING.
+        return None, "%s에 확정공모가는 있는데 수요예측 결과표를 못 읽음" % priced
+    return None, NOT_FILED

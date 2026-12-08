@@ -283,6 +283,17 @@ description, not deleted. Their alarms stay: with every VALARM removed, Google
 would fall back to the default reminder anyway. Email and calendar are retried
 independently, `withdrawn` in `seen.json` and in `calendar.json` respectively.
 
+**A 수요예측 결과 38 hasn't posted is read from DART** (`dart.live_pricing`,
+`parse_pricing`). 38 posted 엔키화이트햇's on its 청약 day and 인터엑스's the evening
+before, while each issuer had filed it on DART when pricing closed. Once the 수요예측
+has ended, a deal with no 기관경쟁률 on 38 reads the newest 투자설명서, then the newest
+증권신고서 (`[발행조건확정]`). It's a backfill only, and 38 stays primary, because the
+thresholds were tuned on its figures. All three of 확정공모가, 기관경쟁률 and 확약 must
+read, or nothing is used: scoring two signals as if the third were zero would demote a GO.
+It's labelled `demand_source`: `(DART)` beside the ratio in the report, a first
+reason line, and a note in the GO email. A filing that has the 확정공모가 but no readable
+result table says so on stderr. Its validation against 38 is in `ipo_radar/CLAUDE.md`.
+
 Disagreeing with 38 is not a parse warning: it happens on a fifth of deals.
 `backtest.py` and `net_returns.py` deliberately stay on the 100% tier (`ipo_radar/CLAUDE.md`), since
 the screen is judged on the market, not on one account. So the report's EV is *your*

@@ -179,3 +179,48 @@ The rows themselves are the main check: 252 of 255 deals have a row
 at the chosen amount, often among the busiest. 케이엔알 26,300 had 18,333 applications,
 and 시큐레터 16,000 had 21,077. The largest amount is usually the top tier at that base
 (현대힘스 216,000 = 2 × 108,000).
+
+## 수요예측 결과 — the post-pricing filing (`parse_pricing`)
+
+Read live, as a backfill for a deal 38 hasn't posted (root CLAUDE.md). The filing is the
+`[기재정정]투자설명서` or `[발행조건확정]증권신고서` filed when pricing closes:
+- **확정공모가:** `주당 확정공모가액 | 8,000원`, or the sentence `확정공모가액을
+  8,000원으로 … 결정`.
+- **기관경쟁률:** the `경쟁률` row of `(가) 수요예측 참여 내역`, last figure (the 합계).
+  The label can carry a footnote (`경쟁률주2)`) and the value a suffix (`1819.7 :1`).
+- **확약:** `(다) 의무보유확약기간별 수요예측 참여내역`, by quantity:
+  (합계 − 미확약) / 합계, which is 38's own definition.
+
+Rules from the cached filings, each with a test in `tests/test_dart.py`:
+- **The 합계 group must be overall:** every header cell above it must read 합계. A
+  합계 under `외국 기관투자자` is that half's subtotal (씨케이솔루션). With no overall
+  column anywhere, the per-type 수량 columns of every table in the run are summed.
+- **Domestic and foreign are often two tables,** the 합계 in the second (그린광학,
+  비츠로넥스텍), with a one-cell `(단위: 건, 주, 원)` caption between them that doesn't
+  end the run.
+- **The quantity column is the one with the largest values,** not the one labelled 수량:
+  노브랜드 headed its 건수/수량 pair `수량 | 비중`.
+- **The denominator is the total row** (`합계`, `계`, `총 합계`). 필에너지 left `-` in
+  two of its 합계 cells, and 큐리옥스's 합계 column has its tenor rows out of order.
+- **Older labels:** the corner reads `확약기간` and the rows `6개월` / `2주` (싸이닉솔루션).
+- **Partial results count as none.** Five 투자설명서 carry the price without the tables
+  (동원파츠, 티앤이코리아, 비아이매트릭스, 컨텍, 더핑크퐁컴퍼니), which is why the 증권신고서
+  is read next.
+
+Checked against 38 over the 232 cached post-pricing 투자설명서 (2026-12-08): 227 read
+in full, and 218 agree with 38 on all three figures. Of the other nine:
+- **38 is wrong:**
+  - 알지노믹스 1871.43 (the filing prints 848.91);
+  - 케이엔알시스템 31.86% (double: 38 counted the 소계 row as well);
+  - 온코크로스 and 에이치브이엠 0% (38's own tenor breakdown isn't zero).
+- **Rounding:** 에이텀 136.4 vs 136.45.
+- **Unexplained, the filing's tables giving the parser's figure:** 나라스페이스 5.53 vs
+  5.63, 피스피스 5.68 vs 5.84, 삼양엔씨켐 1.44 vs 1.14, 큐리오시스 55.67 vs 67.57.
+
+38 and the filing agreed exactly on the one live deal read so far (인터엑스, 83.81 /
+0.08% / 8,000).
+
+**`lockup_breakdown.total` is the 확약 total** (the sum of the tenors), which is what
+`score.long_tenor_share` divides by. 38's own `합계` is that on most pages, but on 64
+of 258 cached pages (nearly all 2023 listings) it's the whole 수요예측 book. There the
+38-derived tenor share is far too small, so the DART figure and 38's differ on those deals.

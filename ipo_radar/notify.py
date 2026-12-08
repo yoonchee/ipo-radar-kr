@@ -207,8 +207,9 @@ def _go_email_body(rec, verdict, fc, url):
         "{:,}".format(rec["final_price"]) if rec.get("final_price") else "?",
         "{:,}".format(rec["band_low"]) if rec.get("band_low") else "?",
         "{:,}".format(rec["band_high"]) if rec.get("band_high") else "?"))
-    L.append("기관경쟁률  %s:1" % (
-        ("%.2f" % rec["institutional_ratio"]) if rec.get("institutional_ratio") else "?"))
+    L.append("기관경쟁률  %s:1%s" % (
+        ("%.2f" % rec["institutional_ratio"]) if rec.get("institutional_ratio") else "?",
+        "  (%s — 38 미게시)" % rec["demand_source"] if rec.get("demand_source") else ""))
     L.append("의무보유확약  %s%%" % (
         ("%.2f" % rec["lockup_pct"]) if rec.get("lockup_pct") is not None else "?"))
     L.append("청약        %s ~ %s" % (rec.get("subscription_start") or "?",

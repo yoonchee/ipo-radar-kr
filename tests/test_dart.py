@@ -445,3 +445,111 @@ class NameTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------
+# 수요예측 결과 in the post-pricing filing (parse_pricing)
+# --------------------------------------------------------------------------
+
+PRICED = p("1주당 확정공모가액을 8,000원으로 최종 결정하였습니다.")
+
+
+def participation(ratio_label="경쟁률", ratio="83.81"):
+    # '(가) 수요예측 참여 내역': the 경쟁률 row's last figure is the 합계.
+    return table([["구 분", "국내", "해외", "합 계"],
+                  ["건수", "323", "63", "386"],
+                  ["수량", "133,558,000", "17,294,500", "150,852,500"],
+                  [ratio_label, "74.20", "9.61", ratio]])
+
+
+def filing(*parts):
+    return "<COVER></COVER>" + "".join(parts)
+
+
+class PricingTest(unittest.TestCase):
+    def test_single_table_with_overall_total(self):
+        # 인터엑스 (2026-12-08): one table, 합계 group of 건수/수량/신청가격.
+        lock = table([["구분", ("운용사", 1, 3), ("합계", 1, 3)],
+                      ["구분", "건수", "수량", "신청가격", "건수", "수량", "신청가격"],
+                      ["6개월 확약", "-", "-", "-", "2", "122,000", "8,193"],
+                      ["3개월 확약", "1", "1,000", "8,000", "1", "1,000", "8,000"],
+                      ["15일 확약", "-", "-", "-", "-", "-", "-"],
+                      ["미확약", "7", "2,484,000", "9,969", "383", "150,729,500", "9,135"],
+                      ["합계", "8", "2,485,000", "9,969", "386", "150,852,500", "9,134"]])
+        got = dart.parse_pricing(filing(PRICED, participation(), lock))
+        self.assertEqual((got["final_price"], got["institutional_ratio"], got["lockup_pct"]), (8000, 83.81, 0.08))
+        self.assertEqual(got["lockup_breakdown"], {"m6": 122000, "m3": 1000, "m1": 0, "d15": 0, "total": 123000})
+
+    def test_split_tables_with_caption_between(self):
+        # 그린광학, 비츠로넥스텍: domestic first, then foreign and the 합계, a
+        # '(단위: 건, 주, 원)' caption table between them.
+        dom = table([["구분", ("국내", 1, 2)], ["구분", "건수", "수량"],
+                     ["6개월 확약", "3", "4,500,000"], ["미확약", "23", "29,971,000"],
+                     ["합계", "26", "34,471,000"]])
+        cap = table([["(단위: 건, 주, 원)"]])
+        tot = table([["구분", ("외국", 1, 2), ("합계", 1, 2)], ["구분", "건수", "수량", "건수", "수량"],
+                     ["6개월 확약", "-", "-", "3", "4,500,000"], ["미확약", "5", "5,029,000", "28", "35,000,000"],
+                     ["합계", "5", "5,029,000", "31", "39,500,000"]])
+        got = dart.parse_pricing(filing(PRICED, participation(), dom, cap, tot))
+        self.assertEqual(got["lockup_pct"], 11.39)   # 4.5M / 39.5M
+        self.assertEqual(got["lockup_breakdown"]["m6"], 4500000)
+
+    def test_no_overall_column_sums_the_parts(self):
+        # 씨케이솔루션: the domestic table has no 합계 column, and the foreign
+        # table's 합계 is the foreign subtotal (under '외국 기관투자자').
+        dom = table([["구분", ("운용사", 1, 2), ("기타", 1, 2)], ["구분", "건수", "수량", "건수", "수량"],
+                     ["미확약", "11", "10,000,000", "5", "6,000,000"],
+                     ["3개월 확약", "1", "1,000,000", "1", "1,000,000"],
+                     ["합 계", "12", "11,000,000", "6", "7,000,000"]])
+        frn = table([["구분", ("외국 기관투자자", 1, 4)],
+                     ["구분", ("거래실적 유", 1, 2), ("합계", 1, 2)],
+                     ["구분", "건수", "수량", "건수", "수량"],
+                     ["미확약", "4", "1,500,000", "4", "1,500,000"],
+                     ["3개월 확약", "1", "500,000", "1", "500,000"],
+                     ["합 계", "5", "2,000,000", "5", "2,000,000"]])
+        got = dart.parse_pricing(filing(PRICED, participation(), dom, frn, table([["다음", "표"], ["a", "b"]])))
+        self.assertEqual(got["lockup_pct"], 12.5)   # (1 + 1 + 0.5) / 20
+        self.assertEqual(got["lockup_breakdown"]["m3"], 2500000)
+
+    def test_mislabelled_quantity_column(self):
+        # 노브랜드 headed its 건수/수량 pair '수량 | 비중'.
+        lock = table([["구 분", ("합 계", 1, 2)], ["구 분", "수량", "비중"],
+                      ["6개월 확약", "5", "3,348,000"], ["미확약", "1,971", "924,378,822"],
+                      ["합 계", "1,976", "927,726,822"]])
+        self.assertEqual(dart.parse_pricing(filing(PRICED, participation(), lock))["lockup_pct"], 0.36)
+
+    def test_denominator_is_the_total_row(self):
+        # 필에너지 left '-' in its 합계 column; 큐리옥스 called the row '총 합계'.
+        for total in ("합 계", "총 합계"):
+            lock = table([["구 분", ("합 계", 1, 2)], ["구 분", "건수", "수량"],
+                          ["6개월 확약", "283", "525,341,000"], ["3개월 확약", "530", "-"],
+                          ["미확약", "838", "1,412,343,300"], [total, "1,955", "3,464,598,500"]])
+            self.assertEqual(dart.parse_pricing(filing(PRICED, participation(), lock))["lockup_pct"], 59.24, total)   # 59.235: 38 printed 59.23
+
+    def test_older_labels(self):
+        # 싸이닉솔루션: corner '확약기간', rows '6개월'/'2주' without '확약'.
+        # 뷰티스킨: '경쟁률주2)' with values like '1819.7 :1'.
+        lock = table([["확약기간", ("합계", 1, 2)], ["확약기간", "건수", "수량"],
+                      ["6개월", "14", "23,424,000"], ["2주", "22", "26,875,000"],
+                      ["미확약", "2,232", "3,117,558,000"], ["계", "2,268", "3,167,857,000"]])
+        got = dart.parse_pricing(filing(PRICED, participation("경쟁률주2)", "1819.7 :1"), lock))
+        self.assertEqual(got["institutional_ratio"], 1819.7)
+        self.assertEqual(got["lockup_breakdown"]["d15"], 26875000)
+
+    def test_pre_pricing_filing_reads_nothing(self):
+        # Before the 수요예측 closes there is no price and no result table.
+        pre = p("확정공모가액은 수요예측 결과를 반영하여 최종 결정할 예정입니다.")
+        self.assertIsNone(dart.parse_pricing(filing(pre)))
+
+    def test_partial_result_is_none(self):
+        # A price and a ratio but no 확약 table: scoring two signals as if the
+        # third were zero would mark a GO a WATCH.
+        self.assertIsNone(dart.parse_pricing(filing(PRICED, participation())))
+
+    def test_correction_copies_before_the_cover_are_ignored(self):
+        # A 정정 opens with 정정 전/후 copies; only the body after <COVER> counts.
+        before = participation("경쟁률", "9,999.99")
+        lock = table([["구 분", ("합 계", 1, 2)], ["구 분", "건수", "수량"],
+                      ["6개월 확약", "1", "100"], ["미확약", "9", "900"], ["합 계", "10", "1,000"]])
+        xml = before + "<COVER></COVER>" + PRICED + participation() + lock
+        self.assertEqual(dart.parse_pricing(xml)["institutional_ratio"], 83.81)
