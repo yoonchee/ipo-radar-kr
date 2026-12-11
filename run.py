@@ -400,6 +400,9 @@ def main():
     today = datetime.date.today()
     run_date = today.isoformat()
 
+    waited = fetch.wait_for_network()
+    if waited:
+        sys.stderr.write("%s: waited %ds for the network\n" % (run_date, waited))
     schedule = parse.parse_schedule_list(fetch.fetch_schedule_page())
     candidates = select_candidates(schedule, cfg, today, take_all=args.all)
 

@@ -6,6 +6,7 @@ dependencies that can drift out from under it.
 """
 
 import gzip
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +27,29 @@ _last_request_at = 0.0
 
 class FetchError(Exception):
     pass
+
+
+def wait_for_network(host: str = "www.38.co.kr", budget_s: float = 180.0, step_s: float = 10.0,
+                     resolve=socket.getaddrinfo, sleep=time.sleep) -> float:
+    """Block until *host* resolves, for up to *budget_s*. Returns the seconds waited.
+
+    launchd runs a job missed during sleep the moment the Mac wakes, often
+    before Wi-Fi is back: on 2026-12-09 the 18:30 run fired at 18:48 and died
+    on "nodename nor servname provided" inside fetch()'s 7 seconds of retries.
+    A DNS lookup sends nothing to 38.co.kr, and once it answers, DART, CalDAV
+    and SMTP are reachable too. Past the budget this returns, so the first
+    fetch fails loudly as before rather than this hanging the job.
+    """
+    waited = 0.0
+    while True:
+        try:
+            resolve(host, 443)
+            return waited
+        except OSError:
+            if waited >= budget_s:
+                return waited
+            sleep(step_s)
+            waited += step_s
 
 
 def _sleep_polite() -> None:

@@ -498,5 +498,9 @@ requests. Keep it that way — don't parallelise the fetches or drop the delay.
 
 ## State
 
+**The scheduled run waits up to 3 minutes for DNS first** (`fetch.wait_for_network`).
+launchd runs a job missed during sleep as soon as the Mac wakes, often before Wi-Fi is back;
+the 2026-12-09 18:30 run died that way. It's a lookup only, so it costs 38.co.kr nothing.
+
 `state/seen.json` is what stops the same deal alerting every day. Delete an entry to be
 re-notified for that deal. `state/` is machine-local output, not source.
